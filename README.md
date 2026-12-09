@@ -70,6 +70,16 @@ Requires Python ≥ 3.9. The GNN layers are implemented in **pure PyTorch** (den
 
 ## Quick Start
 
+To open the browser demo from the repository root:
+
+```bash
+python -m examples.web
+```
+
+Visit `http://127.0.0.1:8000`. The dashboard generates 100 synthetic suppliers, runs the default GraphSAGE model, and lets you adjust the model, carbon cap, and net-zero weight before downloading the ranking. Pass `--port 8001` to use a different port.
+
+To run the command-line demo:
+
 ```bash
 # 1. Generate a synthetic supplier dataset (100 suppliers, reproducible)
 python examples/generate_data.py --n-suppliers 100 --out data/suppliers.csv
