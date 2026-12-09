@@ -61,3 +61,9 @@ Seed 42 produced 1,000 unique suppliers across 21 complete columns. Release CSV 
 | GAT, 3 kg CO₂/kg | 664 | SYN-KDF-0546 | SYN-KDF-0178 | 0 | −0.231 |
 
 Four automated tests pass, including reproducibility, unit formulas, both GNNs and shared carbon eligibility. The running localhost API also passed checks for both datasets, invalid weights, zero eligible suppliers, and complete CSV exports. The original 100-supplier ranking matched its previous CSV byte for byte. Browser automation timed out, so the dashboard was verified through HTTP and a JavaScript syntax check. These in-sample results show that the chosen encoder can substantially change the shortlist. They provide no validation on actual suppliers.
+
+## Vercel deployment
+
+The dashboard now has a static entry point and a Python function at `/api/rank`. The function keeps GraphSAGE, GAT, direct TOPSIS, both dataset modes, weight settings, carbon constraints and CSV export. It loads the checked-in 1,000-row synthetic textile CSV. Local HTTPServer remains available at `python -m examples.web`.
+
+The production deployment is ready at https://knitted-textile-supplier-selection.vercel.app. Vercel Authentication Protection is enabled on the project, so unauthenticated public visits are blocked until the owner changes that setting. Vercel's Large Functions beta is enabled for production because the PyTorch CPU bundle exceeds the standard Python size limit. The authenticated production ranking endpoint returned all 1,000 suppliers and the expected GNN/TOPSIS results. The root page now serves `index.html` through the Python handler. Deployment status: READY.

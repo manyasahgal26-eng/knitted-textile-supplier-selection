@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/rank.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{tests/**,examples/web.html,data/suppliers.csv,data/ranking.csv,**/__pycache__/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/rank", "destination": "/api/rank" }
+  ]
+}
