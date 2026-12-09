@@ -33,7 +33,6 @@ import numpy as np
 import pandas as pd
 import torch
 
-from .config import CRITERIA
 from .utils import minmax_normalise
 
 REQUIRED_COLUMNS: List[str] = [
@@ -64,8 +63,8 @@ class SupplierGraph:
     x:            (N, F) float tensor of normalised node features.
     adj:          (N, N) float tensor, row-normalised weighted adjacency
                   with self-loops.
-    criterion_y:  (N, 5) engineered per-criterion target indices in [0, 1],
-                  ordered as ``config.CRITERIA`` (all as benefit: higher=better).
+    criterion_y:  (N, K) engineered target indices in [0, 1], ordered by
+                  the configured criterion mapping (higher is better).
     supplier_ids: list of supplier identifiers aligned to node order.
     feature_names: list of feature column names aligned to ``x`` columns.
     """
@@ -88,7 +87,9 @@ def load_suppliers(path: str) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def engineered_criterion_indices(df: pd.DataFrame) -> pd.DataFrame:
+def engineered_criterion_indices(
+    df: pd.DataFrame, criterion_features=CRITERION_FEATURES,
+) -> pd.DataFrame:
     """Collapse raw columns into one benefit-oriented index per criterion.
 
     Each raw feature is min-max normalised, flipped if it is a cost-type
@@ -96,7 +97,7 @@ def engineered_criterion_indices(df: pd.DataFrame) -> pd.DataFrame:
     [0, 1] where higher is always better.
     """
     out = {}
-    for criterion, feats in CRITERION_FEATURES.items():
+    for criterion, feats in criterion_features.items():
         cols = []
         for col, direction in feats:
             v = minmax_normalise(df[col].to_numpy(dtype=float))
@@ -121,17 +122,24 @@ class SupplierGraphBuilder:
     """
 
     def __init__(self, knn_k: int = 8, w_region: float = 0.3,
-                 w_category: float = 0.3, w_knn: float = 0.4):
+                 w_category: float = 0.3, w_knn: float = 0.4, *,
+                 criterion_features=None, numeric_columns=None):
         self.knn_k = knn_k
         self.w_region = w_region
         self.w_category = w_category
         self.w_knn = w_knn
+        self.criterion_features = (
+            CRITERION_FEATURES if criterion_features is None else criterion_features
+        )
+        self.numeric_columns = numeric_columns
 
     def build(self, df: pd.DataFrame) -> SupplierGraph:
         df = df.reset_index(drop=True)
         n = len(df)
-        numeric_cols = [c for c in REQUIRED_COLUMNS
-                        if c not in ("supplier_id", "region", "category")]
+        numeric_cols = self.numeric_columns
+        if numeric_cols is None:
+            numeric_cols = [c for c in REQUIRED_COLUMNS
+                            if c not in ("supplier_id", "region", "category")]
 
         x_num = np.column_stack(
             [minmax_normalise(df[c].to_numpy(dtype=float)) for c in numeric_cols]
@@ -168,7 +176,7 @@ class SupplierGraphBuilder:
         adj = adj + np.eye(n)                       # self-loops
         adj = adj / adj.sum(axis=1, keepdims=True)  # row-normalise
 
-        crit = engineered_criterion_indices(df)[list(CRITERIA)].to_numpy(float)
+        crit = engineered_criterion_indices(df, self.criterion_features).to_numpy(float)
 
         return SupplierGraph(
             x=torch.tensor(x, dtype=torch.float32),

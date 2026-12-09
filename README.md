@@ -76,7 +76,16 @@ To open the browser demo from the repository root:
 python -m examples.web
 ```
 
-Visit `http://127.0.0.1:8000`. The dashboard generates 100 synthetic suppliers, runs the default GraphSAGE model, and lets you adjust the model, carbon cap, and net-zero weight before downloading the ranking. Pass `--port 8001` to use a different port.
+Visit `http://127.0.0.1:8000`. The default dashboard ranks 1,000 fictional cotton knit dyeing and finishing suppliers and compares the GNN with direct TOPSIS. It accepts a carbon cap and environmental and social weights. Choose **Original demo** to run the 100-supplier generic scenario. Pass `--port 8001` to use a different port.
+
+Regenerate the textile dataset and run its CLI:
+
+```bash
+python examples/generate_data.py --mode textile --seed 42
+python examples/demo.py --mode textile --layer sage --carbon-ceiling 3
+```
+
+See [the dataset methodology](DATASET_METHODOLOGY.md) for the benchmark sources, carbon calculation and limits of the ranking comparison.
 
 To run the command-line demo:
 

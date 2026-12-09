@@ -56,14 +56,14 @@ class CriteriaConfig:
     min_renewable_share: Optional[float] = None
     require_sbti: bool = False
 
-    def normalised_weights(self) -> Dict[str, float]:
-        missing = set(CRITERIA) - set(self.weights)
+    def normalised_weights(self, criteria=CRITERIA) -> Dict[str, float]:
+        missing = set(criteria) - set(self.weights)
         if missing:
             raise ValueError(f"weights missing criteria: {sorted(missing)}")
-        total = sum(self.weights[c] for c in CRITERIA)
+        total = sum(self.weights[c] for c in criteria)
         if total <= 0:
             raise ValueError("criterion weights must sum to a positive value")
-        return {c: self.weights[c] / total for c in CRITERIA}
+        return {c: self.weights[c] / total for c in criteria}
 
 
 @dataclass

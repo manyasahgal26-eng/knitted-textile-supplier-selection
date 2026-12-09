@@ -47,8 +47,13 @@ def topsis(matrix: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 
 class MCDMRanker:
-    def __init__(self, config: CriteriaConfig | None = None):
+    def __init__(self, config: CriteriaConfig | None = None, *,
+                 criteria=CRITERIA, carbon_column="co2e_per_unit",
+                 carbon_unit="CO2e/unit"):
         self.config = config or CriteriaConfig()
+        self.criteria = tuple(criteria)
+        self.carbon_column = carbon_column
+        self.carbon_unit = carbon_unit
 
     # ------------------------------------------------------------------ #
     def _apply_constraints(self, df: pd.DataFrame) -> pd.Series:
@@ -58,8 +63,8 @@ class MCDMRanker:
         ok = pd.Series(True, index=df.index)
 
         if cfg.carbon_intensity_ceiling is not None:
-            bad = df["co2e_per_unit"] > cfg.carbon_intensity_ceiling
-            reasons[bad] += f"CO2e/unit > {cfg.carbon_intensity_ceiling}; "
+            bad = df[self.carbon_column] > cfg.carbon_intensity_ceiling
+            reasons[bad] += f"{self.carbon_unit} > {cfg.carbon_intensity_ceiling}; "
             ok &= ~bad
         if cfg.min_renewable_share is not None:
             bad = df["renewable_share"] < cfg.min_renewable_share
@@ -82,19 +87,19 @@ class MCDMRanker:
         df:
             Original supplier DataFrame (row order must match node order).
         criterion_scores:
-            (N, 5) GNN-refined benefit scores ordered as ``config.CRITERIA``.
+            (N, K) benefit scores ordered as the ranker's configured criteria.
 
         Returns
         -------
         DataFrame sorted by rank with per-criterion scores, TOPSIS closeness,
         eligibility flag and exclusion reason.
         """
-        names = list(CRITERIA)
+        names = list(self.criteria)
         scores = pd.DataFrame(criterion_scores, columns=names, index=df.index)
 
         eligible = self._apply_constraints(df)
 
-        user_w = np.array([self.config.normalised_weights()[c] for c in names])
+        user_w = np.array(list(self.config.normalised_weights(names).values()))
         if eligible.sum() >= 2:
             obj_w = entropy_weights(scores.loc[eligible, names].to_numpy())
         else:
@@ -130,18 +135,19 @@ class MCDMRanker:
     # ------------------------------------------------------------------ #
     def report(self, ranking: pd.DataFrame, top_k: int = 10) -> str:
         """Human-readable summary of the decision."""
+        method = "TOPSIS" if self.config.subjective_blend == 1 else "entropy-TOPSIS"
         lines = ["=" * 78,
-                 "SUPPLIER SELECTION REPORT — GNN + entropy-TOPSIS",
+                 f"SUPPLIER SELECTION REPORT — GNN + {method}",
                  "=" * 78,
-                 "Effective criterion weights (user ⊕ entropy blend):"]
+                 "Effective criterion weights:" if self.config.subjective_blend == 1
+                 else "Effective criterion weights (user ⊕ entropy blend):"]
         for c, w in self.final_weights.items():
             lines.append(f"  {c:<12s} {w:6.3f}")
         n_excl = int((~ranking["eligible"]).sum())
         lines.append(f"\nEligible suppliers: {int(ranking['eligible'].sum())}  "
                      f"| excluded by net-zero/other constraints: {n_excl}")
         lines.append("-" * 78)
-        cols = ["rank", "supplier_id", "cost", "time", "quality",
-                "reliability", "net_zero", "topsis_closeness"]
+        cols = ["rank", "supplier_id", *self.criteria, "topsis_closeness"]
         head = ranking[ranking["eligible"]].head(top_k)[cols]
         lines.append(head.to_string(index=False,
                                     float_format=lambda v: f"{v:.3f}"))

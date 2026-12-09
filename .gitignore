@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 data/*.csv
+!data/textile_suppliers.csv
+!data/dataset_dictionary.csv
 *.egg-info/
 dist/
 build/

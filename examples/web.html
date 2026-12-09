@@ -7,6 +7,7 @@
 <style>
   :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1f302a; background: #f3f5ef; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; }
   header { background: #123b2d; color: #fff; padding: 38px max(24px, calc((100vw - 1140px) / 2)); }
   h1, h2, p { margin: 0; }
@@ -42,21 +43,30 @@
 <body>
 <header>
   <h1>Supplier Selection</h1>
-  <p>Compare 100 synthetic suppliers across cost, time, quality, reliability, and net-zero performance.</p>
+  <p id="dataset-description">Rank 1,000 fictional cotton knit dyeing and finishing suppliers.</p>
 </header>
 <main>
   <form id="settings">
     <h2>Model settings</h2>
+    <label>Dataset
+      <select name="mode"><option value="textile">Synthetic knitted textiles</option><option value="generic">Original demo</option></select>
+    </label>
     <label>Graph model
       <select name="model"><option value="sage">GraphSAGE</option><option value="gat">Graph Attention Network</option></select>
     </label>
     <label>Training epochs
-      <input name="epochs" type="number" min="1" max="200" value="200" required>
+      <input name="epochs" type="number" min="1" max="200" value="20" required>
     </label>
-    <label>Net-zero weight (%)
+    <label data-mode="generic" hidden>Net-zero weight (%)
       <input name="netZeroWeight" type="number" min="0" max="100" value="25" required>
     </label>
-    <label>Carbon cap (kg CO₂e per unit)
+    <label data-mode="textile">Environmental weight (%)
+      <input name="environmentalWeight" type="number" min="0" max="100" value="30" required>
+    </label>
+    <label data-mode="textile">Social weight (%)
+      <input name="socialWeight" type="number" min="0" max="100" value="15" required>
+    </label>
+    <label><span id="carbon-label">Carbon cap (kg CO₂ per kg fabric)</span>
       <input name="carbonCap" type="number" min="0" step="any" placeholder="Optional">
     </label>
     <button id="run" type="submit">Train &amp; rank</button>
@@ -70,10 +80,15 @@
     <div id="results" hidden>
       <div id="table-wrap" class="table-wrap" tabindex="0" role="region" aria-label="Top-ranked suppliers">
         <table>
-          <thead><tr><th scope="col">Rank</th><th scope="col">Supplier</th><th scope="col">TOPSIS</th><th scope="col">Cost</th><th scope="col">Time</th><th scope="col">Quality</th><th scope="col">Reliability</th><th scope="col">Net-zero</th></tr></thead>
+          <thead><tr id="columns"></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
+      <details id="comparison" open hidden>
+        <summary>Direct TOPSIS comparison and shortlist</summary>
+        <p id="comparison-text"></p>
+        <ol id="recommendations"></ol>
+      </details>
       <details open>
         <summary>Effective criterion weights</summary>
         <dl id="weights"></dl>
@@ -87,14 +102,31 @@
   const statusLine = document.querySelector("#status");
   const results = document.querySelector("#results");
   const download = document.querySelector("#download");
-  const labels = {cost: "Cost", time: "Time", quality: "Quality", reliability: "Reliability", net_zero: "Net-zero"};
+  const labels = {
+    cost: "Cost", time: "Time", quality: "Quality", reliability: "Reliability", net_zero: "Net-zero",
+    economic: "Economic", operational: "Operational", environmental: "Environmental",
+    social: "Social", risk: "Risk"
+  };
   let currentCsv;
 
   function render(data) {
+    const textile = Array.isArray(data.recommendations);
+    const criteria = Object.keys(data.weights);
+    const headings = ["GNN rank", "Supplier", "TOPSIS"];
+    if (textile) headings.push("Direct rank", "kg CO₂/kg");
+    headings.push(...criteria.map(key => labels[key]));
+    document.querySelector("#columns").replaceChildren(...headings.map(label => {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = label;
+      return cell;
+    }));
     const rows = data.top.map(supplier => {
       const row = document.createElement("tr");
-      const scores = [supplier.topsis_closeness, ...Object.keys(labels).map(key => supplier[key])];
-      for (const value of [supplier.rank, supplier.supplier_id, ...scores.map(score => score.toFixed(3))]) {
+      const values = [supplier.rank, supplier.supplier_id, supplier.topsis_closeness.toFixed(3)];
+      if (textile) values.push(supplier.baseline_rank, supplier.operational_co2_kg_kg.toFixed(3));
+      values.push(...criteria.map(key => supplier[key].toFixed(3)));
+      for (const value of values) {
         row.insertCell().textContent = value;
       }
       return row;
@@ -116,6 +148,19 @@
       return [term, bar, percent];
     });
     document.querySelector("#weights").replaceChildren(...weights);
+    document.querySelector("#comparison").hidden = !textile || data.eligible === 0;
+    if (textile && data.eligible) {
+      const correlation = data.rankCorrelation === null ? "unavailable" : data.rankCorrelation.toFixed(3);
+      document.querySelector("#comparison-text").textContent =
+        data.topOverlap + " of " + data.comparisonSize + " top suppliers appear in both lists. Rank correlation " + correlation +
+        ". Direct TOPSIS first choice " + data.baselineTop[0] + ".";
+      document.querySelector("#recommendations").replaceChildren(...data.recommendations.map(item => {
+        const entry = document.createElement("li");
+        entry.textContent = item.supplier_id + " · strongest score " + labels[item.strength] +
+          " · weakest score " + labels[item.tradeoff] + " · " + item.operational_co2_kg_kg.toFixed(3) + " kg CO₂/kg";
+        return entry;
+      }));
+    }
 
     currentCsv = data.csv;
     download.hidden = false;
@@ -125,6 +170,23 @@
       : "No suppliers meet this carbon cap. Raise it or leave it blank to rank suppliers.";
   }
 
+  form.elements.mode.addEventListener("change", () => {
+    const mode = form.elements.mode.value;
+    const textile = mode === "textile";
+    for (const field of form.querySelectorAll("[data-mode]")) {
+      field.hidden = field.dataset.mode !== mode;
+      field.querySelector("input").disabled = field.hidden;
+    }
+    form.elements.epochs.value = textile ? 20 : 200;
+    form.elements.carbonCap.value = "";
+    document.querySelector("#carbon-label").textContent =
+      textile ? "Carbon cap (kg CO₂ per kg fabric)" : "Carbon cap (kg CO₂e per unit)";
+    document.querySelector("#dataset-description").textContent = textile
+      ? "Rank 1,000 fictional cotton knit dyeing and finishing suppliers."
+      : "Compare 100 fictional suppliers in the original demo.";
+    form.requestSubmit();
+  });
+
   form.addEventListener("submit", async event => {
     event.preventDefault();
     run.disabled = true;
@@ -133,14 +195,18 @@
     statusLine.classList.remove("error");
     statusLine.textContent = "Training and ranking suppliers…";
     const fields = new FormData(form);
+    form.elements.mode.disabled = true;
     try {
       const response = await fetch("/api/rank", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
+          mode: fields.get("mode"),
           model: fields.get("model"),
           epochs: Number(fields.get("epochs")),
           netZeroWeight: Number(fields.get("netZeroWeight")) / 100,
+          environmentalWeight: Number(fields.get("environmentalWeight")) / 100,
+          socialWeight: Number(fields.get("socialWeight")) / 100,
           carbonCap: fields.get("carbonCap") === "" ? null : Number(fields.get("carbonCap"))
         })
       });
@@ -152,6 +218,7 @@
       statusLine.textContent = error.message;
     } finally {
       run.disabled = false;
+      form.elements.mode.disabled = false;
     }
   });
 

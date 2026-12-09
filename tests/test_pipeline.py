@@ -1,121 +1,97 @@
-"""GNN layers and the SupplierGNN model.
+"""Smoke tests for the original and knitted-textile selection pipelines."""
 
-Implemented with dense adjacency message passing in pure PyTorch so the
-project runs anywhere PyTorch runs (no PyTorch Geometric requirement).
-For very large graphs (>50k suppliers), swap ``DenseSAGELayer`` /
-``DenseGATLayer`` for ``torch_geometric.nn.SAGEConv`` / ``GATConv`` with a
-sparse ``edge_index`` — the forward signatures map one-to-one.
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-Author: Salman Nawaz Malik
-License: MIT
-"""
-from __future__ import annotations
-
+import numpy as np
+import pandas as pd
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
-from .config import CRITERIA, ModelConfig
-
-
-class DenseSAGELayer(nn.Module):
-    """GraphSAGE (mean aggregator) over a row-normalised dense adjacency.
-
-    h_i' = W_self · h_i + W_nbr · (A_norm h)_i
-    """
-
-    def __init__(self, in_dim: int, out_dim: int):
-        super().__init__()
-        self.lin_self = nn.Linear(in_dim, out_dim)
-        self.lin_nbr = nn.Linear(in_dim, out_dim)
-
-    def forward(self, x: torch.Tensor, adj: torch.Tensor) -> torch.Tensor:
-        return self.lin_self(x) + self.lin_nbr(adj @ x)
+from examples.demo import rank_suppliers
+from examples.generate_data import BOILER_EFFICIENCY, GAS_CO2, GRID_CO2, generate, generate_textile
+from supplier_gnn import SupplierGraphBuilder
+from supplier_gnn.textile import build_textile_graph, compare_textile_rankings, load_textile_suppliers
 
 
-class DenseGATLayer(nn.Module):
-    """Multi-head graph attention over a dense adjacency mask.
+class PipelineTests(unittest.TestCase):
+    def test_original_demo(self):
+        suppliers = generate(30)
+        graph = SupplierGraphBuilder().build(suppliers)
+        ranking, _ = rank_suppliers(suppliers, graph, "sage", 2, None, 0.25)
+        self.assertEqual(graph.criterion_y.shape, (30, 5))
+        self.assertEqual(len(ranking), 30)
+        self.assertTrue(ranking["eligible"].all())
 
-    Attention scores follow Velickovic et al. (2018); the adjacency is used
-    as a mask (entries == 0 receive -inf before softmax) and heads are
-    concatenated.
-    """
+    def test_textile_dataset_and_dictionary(self):
+        generated = generate_textile()
+        self.assertEqual(len(generated), 1000)
+        self.assertTrue(generated["supplier_id"].is_unique)
+        self.assertTrue(generated["supplier_id"].str.startswith("SYN-KDF-").all())
+        root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as directory:
+            copy = Path(directory) / "textile.csv"
+            generated.to_csv(copy, index=False)
+            self.assertEqual(copy.read_bytes(), (root / "data/textile_suppliers.csv").read_bytes())
+        dictionary = pd.read_csv(root / "data/dataset_dictionary.csv")
+        self.assertEqual(dictionary["column"].tolist(), generated.columns.tolist())
 
-    def __init__(self, in_dim: int, out_dim: int, heads: int = 4):
-        super().__init__()
-        assert out_dim % heads == 0, "out_dim must be divisible by heads"
-        self.heads = heads
-        self.d_head = out_dim // heads
-        self.proj = nn.Linear(in_dim, out_dim, bias=False)
-        self.attn_src = nn.Parameter(torch.empty(heads, self.d_head))
-        self.attn_dst = nn.Parameter(torch.empty(heads, self.d_head))
-        nn.init.xavier_uniform_(self.attn_src)
-        nn.init.xavier_uniform_(self.attn_dst)
-
-    def forward(self, x: torch.Tensor, adj: torch.Tensor) -> torch.Tensor:
-        n = x.shape[0]
-        h = self.proj(x).view(n, self.heads, self.d_head)         # (N, H, d)
-        e_src = (h * self.attn_src).sum(-1)                        # (N, H)
-        e_dst = (h * self.attn_dst).sum(-1)                        # (N, H)
-        # e[i, j, h] = leakyrelu(e_src[i, h] + e_dst[j, h])
-        e = F.leaky_relu(e_src.unsqueeze(1) + e_dst.unsqueeze(0), 0.2)  # (N, N, H)
-        mask = (adj > 0).unsqueeze(-1)
-        e = e.masked_fill(~mask, float("-inf"))
-        alpha = torch.softmax(e, dim=1)                            # over neighbours j
-        alpha = torch.nan_to_num(alpha, nan=0.0)
-        out = torch.einsum("ijh,jhd->ihd", alpha, h)               # (N, H, d)
-        return out.reshape(n, self.heads * self.d_head)
-
-
-class SupplierGNN(nn.Module):
-    """Encoder + multi-criteria scoring heads.
-
-    Forward returns:
-      embeddings:       (N, hidden_dim) node embeddings
-      criterion_scores: (N, n_criteria) sigmoid scores in [0, 1], ordered as
-                        ``config.CRITERIA`` (all benefit-oriented).
-    """
-
-    def __init__(self, in_dim: int, hidden_dim: int = 64,
-                 n_criteria: int = len(CRITERIA), cfg: ModelConfig | None = None):
-        super().__init__()
-        cfg = cfg or ModelConfig(hidden_dim=hidden_dim)
-        layer = (lambda i, o: DenseGATLayer(i, o, cfg.gat_heads)) \
-            if cfg.layer_type == "gat" else DenseSAGELayer
-
-        dims = [in_dim] + [cfg.hidden_dim] * cfg.n_layers
-        self.layers = nn.ModuleList(layer(dims[i], dims[i + 1])
-                                    for i in range(cfg.n_layers))
-        self.dropout = nn.Dropout(cfg.dropout)
-        self.heads = nn.ModuleList(
-            nn.Sequential(nn.Linear(cfg.hidden_dim, cfg.hidden_dim // 2),
-                          nn.ReLU(),
-                          nn.Linear(cfg.hidden_dim // 2, 1))
-            for _ in range(n_criteria)
+        for field, low, high in (
+            ("water_l_kg", 70, 120),
+            ("electricity_kwh_kg", 1, 6),
+            ("thermal_mj_kg", 10, 40),
+            ("wastewater_l_kg", 60, 135),
+        ):
+            self.assertTrue(generated[field].between(low, high).all())
+        self.assertTrue((generated["wastewater_l_kg"] <= generated["water_l_kg"]).all())
+        np.testing.assert_allclose(
+            generated["wastewater_l_kg"], generated["water_l_kg"] * generated["discharge_fraction"],
+            rtol=0, atol=5.1e-7,
+        )
+        np.testing.assert_allclose(
+            generated["effluent_cod_g_kg"],
+            generated["wastewater_l_kg"] * generated["effluent_cod_mg_l"] / 1000,
+            rtol=0, atol=5.1e-7,
+        )
+        np.testing.assert_allclose(
+            generated["operational_co2_kg_kg"],
+            generated["electricity_kwh_kg"] * GRID_CO2
+            + generated["thermal_mj_kg"] / BOILER_EFFICIENCY * GAS_CO2,
+            rtol=0, atol=1.01e-6,
         )
 
-    def encode(self, x: torch.Tensor, adj: torch.Tensor) -> torch.Tensor:
-        h = x
-        for i, layer in enumerate(self.layers):
-            h = layer(h, adj)
-            if i < len(self.layers) - 1:
-                h = F.relu(h)
-                h = self.dropout(h)
-        return h
+    def test_textile_ranking_and_shared_constraints(self):
+        data = generate_textile(60)
+        graph = build_textile_graph(data)
+        self.assertEqual(graph.criterion_y.shape, (60, 6))
+        torch.testing.assert_close(graph.adj.sum(1), torch.ones(60))
+        expected = data["operational_co2_kg_kg"].le(3).sum()
+        for model in ("sage", "gat"):
+            with self.subTest(model=model):
+                ranking, result = compare_textile_rankings(data, graph, model, 2, 3, 0.40, 0.20)
+                self.assertEqual(result["eligible"], expected)
+                self.assertEqual(ranking["baseline_rank"].notna().sum(), expected)
+                self.assertAlmostEqual(result["weights"]["environmental"], 0.40)
+                self.assertAlmostEqual(result["weights"]["social"], 0.20)
+                self.assertTrue(ranking.loc[~ranking["eligible"], "baseline_topsis"].isna().all())
+                self.assertEqual(len(result["recommendations"]), 3)
+        _, empty = compare_textile_rankings(data, graph, "sage", 1, 0)
+        self.assertEqual(empty["eligible"], 0)
+        self.assertEqual(empty["recommendations"], [])
+        self.assertIsNone(empty["rankCorrelation"])
 
-    def forward(self, x: torch.Tensor, adj: torch.Tensor):
-        z = self.encode(x, adj)
-        scores = torch.cat([torch.sigmoid(head(z)) for head in self.heads], dim=1)
-        return z, scores
+    def test_invalid_textile_input_and_weights(self):
+        data = generate_textile(5)
+        graph = build_textile_graph(data)
+        with self.assertRaisesRegex(ValueError, "at most 100%"):
+            compare_textile_rankings(data, graph, "sage", 1, None, 0.90, 0.20)
+        with TemporaryDirectory() as directory:
+            file = Path(directory) / "bad.csv"
+            bad = data.drop(columns="water_l_kg")
+            bad.to_csv(file, index=False)
+            with self.assertRaisesRegex(ValueError, "water_l_kg"):
+                load_textile_suppliers(file)
 
 
-class DGIDiscriminator(nn.Module):
-    """Deep Graph Infomax discriminator: scores (embedding, summary) pairs."""
-
-    def __init__(self, dim: int):
-        super().__init__()
-        self.bilinear = nn.Bilinear(dim, dim, 1)
-
-    def forward(self, z: torch.Tensor, summary: torch.Tensor) -> torch.Tensor:
-        s = summary.expand_as(z)
-        return self.bilinear(z, s).squeeze(-1)
+if __name__ == "__main__":
+    unittest.main()
